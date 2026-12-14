@@ -2,7 +2,8 @@
 
 A small FastAPI dashboard for starting and stopping the game servers on a home server.
 
-Each server is a Docker container run by a NixOS-managed `docker-<name>` systemd unit.
+Each server is a Docker container run by a NixOS-managed `docker-<name>` systemd unit,
+or (with `"unit": "<name>"` in place of `"container"`) a plain systemd unit of its own.
 The dashboard shows each one's status and player count (via `rcon-cli` for Java
 Minecraft, `send-command` for Bedrock), starts and stops them through systemd (saving
 first where RCON allows), and switches the active Astroneer save.

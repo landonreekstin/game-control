@@ -60,6 +60,14 @@ SERVERS = {
         "bedrock": True,
         "ports": "19136/udp, 19137/udp",
     },
+    # Not a container: a plain systemd unit (no player count, no idle watchdog).
+    "prin-rpg": {
+        "label": "Principia RPG",
+        "unit": "prin-rpg",
+        "rcon": False,
+        "bedrock": False,
+        "ports": "24565/udp",
+    },
 }
 
 
@@ -102,8 +110,27 @@ def container_status(container: str) -> str:
     return "running" if status == "running" else "stopped"
 
 
+def unit_status(unit: str) -> str:
+    result = subprocess.run(
+        ["systemctl", "is-active", unit],
+        capture_output=True, text=True, timeout=5,
+    )
+    return "running" if result.stdout.strip() == "active" else "stopped"
+
+
+def server_status(srv: dict) -> str:
+    if "unit" in srv:
+        return unit_status(srv["unit"])
+    return container_status(srv["container"])
+
+
+def _unit(srv: dict) -> str:
+    """The systemd unit that runs a server: its own, or the NixOS docker-<container> one."""
+    return srv.get("unit") or f"docker-{srv['container']}"
+
+
 def player_count(server: dict) -> int | None:
-    if container_status(server["container"]) != "running":
+    if "unit" in server or container_status(server["container"]) != "running":
         return None
     if server["rcon"]:
         result = subprocess.run(
@@ -125,7 +152,7 @@ def player_count(server: dict) -> int | None:
 def build_server_states(token: str) -> dict:
     states = {}
     for name, srv in SERVERS.items():
-        status = container_status(srv["container"])
+        status = server_status(srv)
         players = player_count(srv) if status == "running" else None
         state = {**srv, "status": status, "players": players, "active_save": None, "available_saves": []}
         if name == "astroneer":
@@ -150,11 +177,11 @@ def start_server(name: str, token: str = Query(...)):
     if name not in SERVERS:
         raise HTTPException(status_code=404, detail="Unknown server")
     srv = SERVERS[name]
-    if container_status(srv["container"]) == "running":
+    if server_status(srv) == "running":
         return RedirectResponse(f"/?token={token}", status_code=303)
     # Use the NixOS-managed systemd service so it handles image pull + container
     # creation on first start (docker start fails if container was never created).
-    subprocess.run(["systemctl", "start", f"docker-{srv['container']}"], timeout=120, check=True)
+    subprocess.run(["systemctl", "start", _unit(srv)], timeout=120, check=True)
     ts_file = STATE_DIR / f"{name}.last_active"
     ts_file.write_text(str(int(__import__("time").time())))
     return RedirectResponse(f"/?token={token}", status_code=303)
@@ -166,7 +193,7 @@ def stop_server(name: str, token: str = Query(...)):
     if name not in SERVERS:
         raise HTTPException(status_code=404, detail="Unknown server")
     srv = SERVERS[name]
-    if container_status(srv["container"]) != "running":
+    if server_status(srv) != "running":
         return RedirectResponse(f"/?token={token}", status_code=303)
     _safe_stop(srv, name)
     return RedirectResponse(f"/?token={token}", status_code=303)
@@ -198,6 +225,6 @@ def _safe_stop(srv: dict, name: str):
                 timeout=15,
             )
         import time; time.sleep(8)
-    subprocess.run(["systemctl", "stop", f"docker-{srv['container']}"], timeout=60)
+    subprocess.run(["systemctl", "stop", _unit(srv)], timeout=60)
     ts_file = STATE_DIR / f"{name}.last_active"
     ts_file.unlink(missing_ok=True)
